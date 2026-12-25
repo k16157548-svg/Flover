@@ -8,18 +8,31 @@
   html,body{margin:0;height:100%;background:#000;overflow:hidden}
   canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:manipulation}
   /* свечение: размытая копия поверх */
+  #bits{pointer-events:none}
+  #open{position:fixed;left:50%;bottom:6%;transform:translateX(-50%);z-index:2;border:0;border-radius:40px;padding:14px 34px;font:bold 20px sans-serif;background:#ff3d8b;color:#fff;box-shadow:0 0 25px #ff3d8b}
   #glow{filter:blur(7px);mix-blend-mode:screen;opacity:.85;pointer-events:none}
 </style>
 </head>
 <body>
+<canvas id="bits" aria-hidden="true"></canvas>
 <canvas id="c" aria-label="Распускающийся цветок из слов «для тебя»"></canvas>
 <canvas id="glow" aria-hidden="true"></canvas>
+<audio id="music" src="music.mp3" loop preload="auto"></audio>
+<button id="open">Открыть 🌸</button>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script>
 if (window.Telegram) { Telegram.WebApp.ready(); Telegram.WebApp.expand(); }
 const c = document.getElementById('c'), g = c.getContext('2d');
 const gl = document.getElementById('glow'), gg = gl.getContext('2d');
 const BRIGHT = 'для*тебя*', DIM = 'для:тебя:';
+const bg = document.getElementById('bits'), bx = bg.getContext('2d');
+// одна ячейка двоичного кода: случайный 0 или 1 случайной яркости
+function bit(i){
+  const x = (i%cols)*cw, y = ((i/cols)|0)*fs;
+  bx.fillStyle = '#000'; bx.fillRect(x, y, cw, fs);
+  bx.fillStyle = 'rgb(0,' + ((70 + Math.random()*130)|0) + ',35)';
+  bx.fillText(Math.random() < .5 ? '0' : '1', x, y);
+}
 let W, H, fs, cw, cols, rows, scale, zbuf, col, start = null;
 
 function resize(){
@@ -35,10 +48,87 @@ function resize(){
   scale = size*0.43;
   zbuf = new Float32Array(cols*rows);
   col = new Array(cols*rows);
+  bg.width = W*d; bg.height = H*d;
+  bx.setTransform(d,0,0,d,0,0);
+  bx.font = fs + 'px monospace'; bx.textBaseline = 'top';
+  for (let i = 0; i < cols*rows; i++) bit(i);
 }
 addEventListener('resize', resize);
 resize();
-c.addEventListener('click', () => start = null);   // распустить заново
+
+// ===== НАСТРОЙКИ =====
+const MESSAGE = 'Оля, ты мой самый красивый цветок. Спасибо, что ты у меня есть ❤';
+const SINCE = '';   // дата начала отношений, например '2025-02-14'
+
+const music = document.getElementById('music');
+document.getElementById('open').addEventListener('click', e => {
+  e.target.remove();
+  start = null;
+  music.play().catch(() => {});   // если music.mp3 нет, просто тихо
+});
+
+// падающие сердечки и лепестки
+const rnd = (a,b) => a + Math.random()*(b-a);
+const falling = Array.from({length:30}, (_,i) => ({x:Math.random(), y:Math.random(), v:rnd(.04,.11), s:rnd(7,15), p:rnd(0,6), heart:i%2}));
+let bursts = [];
+c.addEventListener('pointerdown', e => {
+  for (let i = 0; i < 28; i++){
+    const a = rnd(0, Math.PI*2), v = rnd(60,260);
+    bursts.push({x:e.clientX, y:e.clientY, vx:Math.cos(a)*v, vy:Math.sin(a)*v - 80, s:rnd(12,28), born:performance.now()});
+  }
+});
+let last = 0;
+function extras(t, now){
+  const dt = Math.min(.05, (now - last)/1000 || 0); last = now;
+  g.save();
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const f of falling){
+    f.y += f.v*dt; if (f.y > 1.05) { f.y = -.05; f.x = Math.random(); }
+    const x = f.x*W + Math.sin(t + f.p)*18, y = f.y*H;
+    g.fillStyle = f.heart ? '#ff5c9d' : '#ffa6cf';
+    if (f.heart) { g.font = f.s + 'px sans-serif'; g.fillText('❤', x, y); }
+    else { g.beginPath(); g.ellipse(x, y, f.s*.55, f.s*.3, t + f.p, 0, 7); g.fill(); }
+  }
+  bursts = bursts.filter(b => now - b.born < 1600);
+  for (const b of bursts){
+    b.vy += 220*dt; b.x += b.vx*dt; b.y += b.vy*dt;
+    g.globalAlpha = Math.max(0, 1 - (now - b.born)/1600);
+    g.fillStyle = '#ff3d8b'; g.font = b.s + 'px sans-serif'; g.fillText('❤', b.x, b.y);
+  }
+  g.globalAlpha = 1;
+
+  // послание печатается по буквам
+  const shown = Math.max(0, ((t - 6)*14)|0);
+  if (shown){
+    const size = Math.max(15, Math.min(W,H)*.045);
+    g.font = 'bold ' + size + 'px sans-serif';
+    const lines = [''];
+    for (const word of MESSAGE.split(' ')){
+      const last = lines[lines.length-1], next = last ? last + ' ' + word : word;
+      if (g.measureText(next).width > W*.86 && last) lines.push(word);
+      else lines[lines.length-1] = next;
+    }
+    let left = shown;
+    lines.forEach((line, i) => {
+      const part = [...line].slice(0, Math.max(0,left)).join('');
+      left -= [...line].length + 1;
+      if (!part) return;
+      const y = H*.82 + i*size*1.45, w = g.measureText(part).width;
+      g.fillStyle = 'rgba(0,0,0,.8)'; g.fillRect(W/2 - w/2 - 6, y - size*.7, w + 12, size*1.4);
+      g.fillStyle = '#ffd3e8'; g.fillText(part, W/2, y);
+    });
+  }
+
+  // счётчик «мы вместе»
+  if (SINCE){
+    const sec = Math.max(0, (Date.now() - new Date(SINCE + 'T00:00:00'))/1000);
+    const txt = 'Мы вместе: ' + (sec/86400|0) + ' дн ' + (sec/3600%24|0) + ' ч ' + (sec/60%60|0) + ' мин ' + (sec%60|0) + ' с';
+    g.font = 'bold ' + Math.max(13, Math.min(W,H)*.038) + 'px sans-serif';
+    g.fillStyle = '#000'; g.fillRect(0, H*.955 - 12, W, 24);
+    g.fillStyle = '#ff8cc0'; g.fillText(txt, W/2, H*.955);
+  }
+  g.restore();
+}
 
 // слои лепестков: количество, длина, ширина, угол раскрытого и закрытого
 const LAYERS = [
@@ -110,6 +200,8 @@ function frame(now){
     }
   });
 
+  for (let n = cols*rows*.03; n > 0; n--) bit((Math.random()*cols*rows)|0);
+
   g.clearRect(0,0,W,H);
   g.font = 'bold ' + fs + 'px monospace';
   g.textBaseline = 'top';
@@ -117,6 +209,7 @@ function frame(now){
     for (let x = 0; x < cols; x++){
       const s = col[y*cols + x];
       if (!s) continue;
+      g.fillStyle = '#000'; g.fillRect(x*cw, y*fs, cw+1, fs+1);
       g.fillStyle = s;
       const word = parseInt(s.slice(4)) > 140 ? BRIGHT : DIM;
       g.fillText(word[(x + y*3) % word.length], x*cw, y*fs);
@@ -127,6 +220,7 @@ function frame(now){
     g.fillStyle = '#000'; g.fillRect(cx, cy, cw*2, fs);
     g.fillStyle = '#fff27a'; g.fillText('я*', cx, cy);
   }
+  extras(t, now);
   gg.clearRect(0,0,gl.width,gl.height);
   gg.drawImage(c,0,0);
   requestAnimationFrame(frame);
