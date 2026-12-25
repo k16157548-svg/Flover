@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Цветок для тебя</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:manipulation}
+  /* свечение: размытая копия поверх */
+  #glow{filter:blur(7px);mix-blend-mode:screen;opacity:.85;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Распускающийся цветок из слов «для тебя»"></canvas>
+<canvas id="glow" aria-hidden="true"></canvas>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+if (window.Telegram) { Telegram.WebApp.ready(); Telegram.WebApp.expand(); }
+const c = document.getElementById('c'), g = c.getContext('2d');
+const gl = document.getElementById('glow'), gg = gl.getContext('2d');
+const BRIGHT = 'для*тебя*', DIM = 'для:тебя:';
+let W, H, fs, cw, cols, rows, scale, zbuf, col, start = null;
+
+function resize(){
+  const d = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  for (const el of [c, gl]) { el.width = W*d; el.height = H*d; }
+  g.setTransform(d,0,0,d,0,0);
+  gg.setTransform(1,0,0,1,0,0);
+  const size = Math.min(W, H);
+  fs = Math.max(6, size/57);
+  cw = fs*0.66;
+  cols = Math.ceil(W/cw); rows = Math.ceil(H/fs);
+  scale = size*0.43;
+  zbuf = new Float32Array(cols*rows);
+  col = new Array(cols*rows);
+}
+addEventListener('resize', resize);
+resize();
+c.addEventListener('click', () => start = null);   // распустить заново
+
+// слои лепестков: количество, длина, ширина, угол раскрытого и закрытого
+const LAYERS = [
+  [6, 1.06, .66, .12, 1.30],
+  [6, .92, .56, .42, 1.38],
+  [5, .74, .46, .72, 1.45],
+  [5, .52, .34, .98, 1.50],
+  [4, .32, .24, 1.20,1.55]
+];
+
+// цвета как на фото: тёмно-малиновый, ярко-розовый, белые блики
+const mix = (a,b,f) => a.map((v,j) => v + (b[j]-v)*f);
+function color(light, white){
+  let rgb = light < .7 ? mix([48,2,22], [190,18,82], Math.max(0,light-.15)/.55)
+                       : mix([190,18,82], [255,62,150], Math.min(1,(light-.7)/.4));
+  rgb = mix(rgb, [250,235,242], white);
+  return 'rgb(' + rgb.map(v => (Math.round(v/8)*8)|0) + ')';
+}
+const ease = x => { x = Math.min(1, Math.max(0, x)); return x*x*(3-2*x); };
+
+function plot(x, y, z, spin, tilt, style){
+  const cs = Math.cos(spin), sn = Math.sin(spin);
+  const X = x*cs - z*sn, Z = x*sn + z*cs;
+  const up = y*Math.cos(tilt) - Z*Math.sin(tilt);
+  const depth = y*Math.sin(tilt) + Z*Math.cos(tilt);
+  const px = ((W/2 + X*scale)/cw)|0;
+  const py = ((H/2 - (up - .16)*scale)/fs)|0;
+  if (px<0 || py<0 || px>=cols || py>=rows) return;
+  const i = py*cols + px;
+  if (depth > zbuf[i]) { zbuf[i] = depth; col[i] = style; }
+}
+
+function frame(now){
+  if (start === null) start = now;
+  const t = (now - start)/1000;
+  const spin = Math.sin(t*.35)*.22;
+  const tilt = .95 + Math.sin(t*.6)*.05;
+  zbuf.fill(-1e9); col.fill(null);
+
+  LAYERS.forEach(([n, L, wid, open, shut], l) => {
+    const b = ease((t - .4 - l*.35)/3.5);
+    const breathe = Math.sin(t*1.4 - l*.7)*.03;
+    const elev = shut + (open - shut)*b + breathe;
+    const len = L*(.6 + .4*b);
+    for (let p = 0; p < n; p++){
+      const a = p/n*Math.PI*2 + l*2.39996;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      // куда смотрит лепесток: блики слева и справа сверху, перед в тени
+      const dir = a + spin;
+      const shine = Math.max(0, Math.cos(dir - 3.35), Math.cos(dir + .75));
+      const front = Math.max(0, Math.sin(dir));
+      for (let iu = 0; iu <= 34; iu++){
+        const u = iu/34;
+        const half = wid*(.4 + .6*b)*Math.pow(Math.sin(Math.PI*(u*.76 + .1)), .5);
+        const r = len*u*Math.cos(elev) + .03;
+        const h = len*u*Math.sin(elev) - .10*b*u*u*u*u;
+        for (let iv = -22; iv <= 22; iv++){
+          const v = iv/22, side = v*half*(1 - .3*u*u*v*v);
+          const edge = Math.abs(v) > .84 || u > .91;
+          let light = .3 + .65*u - .15*Math.abs(v) - .28*front;
+          if (edge) light += .35;
+          const white = l < 4 ? Math.pow(shine,5)*ease((u-.35)/.5)*(1-.5*Math.abs(v)) : 0;
+          plot(ca*r - sa*side,
+               h + .42*v*v*half,
+               sa*r + ca*side,
+               spin, tilt, color(light, white));
+        }
+      }
+    }
+  });
+
+  g.clearRect(0,0,W,H);
+  g.font = 'bold ' + fs + 'px monospace';
+  g.textBaseline = 'top';
+  for (let y = 0; y < rows; y++)
+    for (let x = 0; x < cols; x++){
+      const s = col[y*cols + x];
+      if (!s) continue;
+      g.fillStyle = s;
+      const word = parseInt(s.slice(4)) > 140 ? BRIGHT : DIM;
+      g.fillText(word[(x + y*3) % word.length], x*cw, y*fs);
+    }
+  // жёлтая серединка
+  if (t > 2) {
+    const cx = W/2 - cw, cy = H/2 - fs*4;
+    g.fillStyle = '#000'; g.fillRect(cx, cy, cw*2, fs);
+    g.fillStyle = '#fff27a'; g.fillText('я*', cx, cy);
+  }
+  gg.clearRect(0,0,gl.width,gl.height);
+  gg.drawImage(c,0,0);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
